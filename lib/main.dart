@@ -3,6 +3,7 @@ import 'package:support_chat/support_chat.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'core/services/revenue_cat_service.dart';
+import 'core/services/attribution_service.dart';
 import 'core/services/paywall_config_service.dart';
 import 'core/services/analytics_service.dart';
 import 'version_a/main_a.dart';
@@ -14,8 +15,12 @@ void main() {
     // Initialize PostHog FIRST so we can capture early errors / lifecycle.
     await AnalyticsService.init();
 
-    // Initialize RevenueCat
+    // Purchases straight from Apple (StoreKit 2).
     await RevenueCatService.init();
+
+    // Install attribution. Starts only after the tracking prompt (splash).
+    await AttributionService.initialize(
+        devKey: '77jCQJaFcYUFoDimkcQtoF', appleAppId: '6657987552');
 
     // Fetch paywall config when app opens (fire and forget)
     PaywallConfigService.fetch();

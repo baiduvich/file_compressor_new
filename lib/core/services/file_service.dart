@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/widgets.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -6,6 +7,15 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as path;
 import '../../version_a/models/file_info.dart';
+
+/// Newer iOS (and every iPad) needs an anchor for the share sheet; without
+/// it the sheet silently never appears. Centre of the screen is fine.
+Rect shareOrigin() {
+  final view = WidgetsBinding.instance.platformDispatcher.views.first;
+  final size = view.physicalSize / view.devicePixelRatio;
+  return Rect.fromCenter(
+      center: Offset(size.width / 2, size.height / 2), width: 1, height: 1);
+}
 
 class FileService {
   final ImagePicker _picker = ImagePicker();
@@ -107,6 +117,7 @@ class FileService {
       await Share.shareXFiles(
         [XFile(filePath)],
         subject: fileName,
+        sharePositionOrigin: shareOrigin(),
       );
     } catch (e) {
       throw Exception('Failed to share file: $e');
@@ -126,6 +137,7 @@ class FileService {
       await Share.shareXFiles(
         [XFile(filePath)],
         subject: fileName,
+        sharePositionOrigin: shareOrigin(),
       );
     } catch (e) {
       throw Exception('Failed to open file: $e');

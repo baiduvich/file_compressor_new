@@ -297,7 +297,7 @@ class _CompressionScreenState extends State<CompressionScreen>
               '${_fileService.formatFileSize(savedBytes)} '
               '(${avgRatio.toStringAsFixed(0)}% smaller)! 🗜️';
 
-      await Share.share(text);
+      await Share.share(text, sharePositionOrigin: shareOrigin());
       AnalyticsService.savingsShared();
     } catch (_) {}
   }
@@ -496,6 +496,24 @@ class _CompressionScreenState extends State<CompressionScreen>
                     _compressedFiles[index], index, isDark, cardColor, textColor, secondaryColor);
               }),
 
+              // Where the file lives, so nobody has to hunt for it.
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.folder_outlined, size: 18, color: secondaryColor),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Saved in the Files app: On My iPhone › File Compressor › Compressed. '
+                        'Tap Share to send it or choose Save to Files.',
+                        style: TextStyle(fontSize: 13, color: secondaryColor),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               const SizedBox(height: 8),
             ],
           ),

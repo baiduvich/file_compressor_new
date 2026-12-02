@@ -1,74 +1,29 @@
+import 'package:flutter/foundation.dart';
 
-import 'dart:io';
-import 'package:flutter/services.dart';
-import 'package:purchases_flutter/purchases_flutter.dart';
+import 'store_service.dart';
 
+/// Pro status, now straight from Apple (StoreKit 2 via StoreService).
+/// The class keeps its old name so the rest of the app did not change.
+/// Product IDs and prices are the same as before; existing subscribers and
+/// lifetime owners are recognised by Apple without doing anything.
 class RevenueCatService {
-  static const String _apiKey = 'appl_KQrjSWBIvpMtusTdjcOaVzvcyxl';
-  static const String weeklyOfferingId = 'file_compressor_weekly_499';
-  static const String lifetimeOfferingId = 'file_compressor_lifetime'; // Assuming this is the identifier in RC
-  static const String entitlementId = 'pro1';
+  static const String weeklyId = 'file_compressor_weekly_499';
+  static const String lifetimeId = 'file_compressor_lifetime';
+  static const String lifetimeAltId = 'lifetime_1499';
+  static const Set<String> proProductIds = {weeklyId, lifetimeId, lifetimeAltId};
+
+  /// Debug-only switch for simulator tests: --dart-define=TEST_PRO=true.
+  static const bool testPro = kDebugMode && bool.fromEnvironment('TEST_PRO');
 
   static Future<void> init() async {
-    await Purchases.setLogLevel(LogLevel.debug);
-
-    PurchasesConfiguration configuration;
-    if (Platform.isIOS) {
-      configuration = PurchasesConfiguration(_apiKey);
-      await Purchases.configure(configuration);
-    }
-    // Add Android configuration if needed in the future
+    await StoreService.initialize(proProductIds);
   }
 
-  static Future<CustomerInfo?> getCustomerInfo() async {
-    try {
-      return await Purchases.getCustomerInfo();
-    } on PlatformException catch (e) {
-      print('Error getting customer info: $e');
-      return null;
-    }
-  }
-
-  static Future<Offerings?> getOfferings() async {
-    try {
-      return await Purchases.getOfferings();
-    } on PlatformException catch (e) {
-      print('Error getting offerings: $e');
-      return null;
-    }
-  }
-
-  static Future<bool> purchasePackage(Package package) async {
-    try {
-      PurchaseResult result = await Purchases.purchasePackage(package);
-      CustomerInfo customerInfo = result.customerInfo;
-      return customerInfo.entitlements.all[entitlementId]?.isActive ?? false;
-    } on PlatformException catch (e) {
-      var errorCode = PurchasesErrorHelper.getErrorCode(e);
-      if (errorCode != PurchasesErrorCode.purchaseCancelledError) {
-        print('Error purchasing package: $e');
-      }
-      return false;
-    }
-  }
-
-  static Future<bool> restorePurchases() async {
-    try {
-      CustomerInfo customerInfo = await Purchases.restorePurchases();
-      return customerInfo.entitlements.all[entitlementId]?.isActive ?? false;
-    } on PlatformException catch (e) {
-      print('Error restoring purchases: $e');
-      return false;
-    }
-  }
-  
   static Future<bool> isPro() async {
-    try {
-      CustomerInfo customerInfo = await Purchases.getCustomerInfo();
-      return customerInfo.entitlements.all[entitlementId]?.isActive ?? false;
-    } on PlatformException catch (e) {
-      print('Error checking pro status: $e');
-      return false;
-    }
+    if (testPro) return true;
+    if (StoreService.isPro.value) return true;
+    return StoreService.refresh();
   }
+
+  static Future<bool> restorePurchases() => StoreService.restore();
 }

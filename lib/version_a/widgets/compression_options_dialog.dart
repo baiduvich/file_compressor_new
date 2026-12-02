@@ -21,6 +21,9 @@ class _CompressionOptionsDialogState extends State<CompressionOptionsDialog> {
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(16),
+      // Scrolls on small screens and with large text, so every option
+      // and the Start button stay reachable.
+      child: SingleChildScrollView(
       child: Container(
         width: double.infinity,
         padding: const EdgeInsets.all(24),
@@ -133,6 +136,7 @@ class _CompressionOptionsDialogState extends State<CompressionOptionsDialog> {
             ),
           ],
         ),
+      ),
       ),
     ).animate().fadeIn(duration: 300.ms).slideY(begin: 0.1, end: 0);
   }

@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:support_chat/support_chat.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:purchases_flutter/purchases_flutter.dart';
+import '../../core/services/store_service.dart';
+import '../../core/services/revenue_cat_service.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/utils/responsive.dart';
 import '../../core/services/paywall_config_service.dart';
@@ -10,7 +11,6 @@ import 'home_screen.dart';
 
 enum Plan { lifetime, weekly }
 
-const ENTITLEMENT_ID = 'pro1';
 
 class PaywallScreen extends StatefulWidget {
   final String source;
@@ -25,8 +25,12 @@ class _PaywallScreenState extends State<PaywallScreen>
   Plan selected = Plan.weekly;
   bool showCloseButton = false;
 
-  Package? _subPackage;
-  Package? _lifetimePackage;
+  StoreProduct? _subPackage;
+  StoreProduct? _lifetimePackage;
+  bool _succeeded = false;
+
+  /// Only promise a free trial to people Apple will actually give one to.
+  bool get _trialOffered => _subPackage?.trialEligible == true;
   bool _loading = true;
   late final DateTime _openTime;
 
@@ -45,14 +49,7 @@ class _PaywallScreenState extends State<PaywallScreen>
       version: PaywallConfigService.version,
     );
     _loadOfferings();
-    Purchases.addCustomerInfoUpdateListener((info) {
-      final isPro = info.entitlements.active.containsKey(ENTITLEMENT_ID);
-      if (isPro && mounted) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _goSuccess();
-        });
-      }
-    });
+    StoreService.isPro.addListener(_onProChanged);
     // Show close button immediately — no fake loading delay
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) setState(() => showCloseButton = true);
@@ -61,7 +58,16 @@ class _PaywallScreenState extends State<PaywallScreen>
 
   @override
   void dispose() {
+    StoreService.isPro.removeListener(_onProChanged);
     super.dispose();
+  }
+
+  void _onProChanged() {
+    if (StoreService.isPro.value && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _goSuccess();
+      });
+    }
   }
 
   Future<void> _loadOfferings() async {
@@ -69,11 +75,22 @@ class _PaywallScreenState extends State<PaywallScreen>
       _loading = true;
     });
     try {
-      final offerings = await Purchases.getOfferings();
-      final current = offerings.current;
+      final products = await StoreService.products([
+        RevenueCatService.weeklyId,
+        RevenueCatService.lifetimeId,
+        RevenueCatService.lifetimeAltId,
+      ]);
+      StoreProduct? find(String id) {
+        for (final p in products) {
+          if (p.id == id) return p;
+        }
+        return null;
+      }
+      if (!mounted) return;
       setState(() {
-        _subPackage = current?.weekly ?? current?.monthly ?? current?.annual;
-        _lifetimePackage = current?.lifetime;
+        _subPackage = find(RevenueCatService.weeklyId);
+        _lifetimePackage = find(RevenueCatService.lifetimeId) ??
+            find(RevenueCatService.lifetimeAltId);
       });
       final count = (_subPackage != null ? 1 : 0) + (_lifetimePackage != null ? 1 : 0);
       AnalyticsService.paywallOfferingsLoaded(productCount: count);
@@ -94,21 +111,26 @@ class _PaywallScreenState extends State<PaywallScreen>
     AnalyticsService.paywallPurchaseTapped(plan: _selectedPlanName);
     setState(() => _loading = true);
     try {
-      final result = await Purchases.purchasePackage(pkg);
-      final info = result.customerInfo;
-      final isPro = info.entitlements.active.containsKey(ENTITLEMENT_ID);
+      final result = await StoreService.purchase(pkg.id);
       if (!mounted) return;
-      if (isPro) {
-        AnalyticsService.paywallPurchaseCompleted(plan: _selectedPlanName);
-        // Defer navigation until after build phase
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _goSuccess();
-        });
-      } else {
-        _showSnack('Purchase pending…');
+      switch (result) {
+        case PurchaseResult.purchased:
+          AnalyticsService.paywallPurchaseCompleted(plan: _selectedPlanName);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _goSuccess();
+          });
+          break;
+        case PurchaseResult.cancelled:
+          AnalyticsService.paywallPurchaseCancelled(plan: _selectedPlanName);
+          break;
+        case PurchaseResult.pending:
+          _showSnack('Purchase pending…');
+          break;
+        case PurchaseResult.failed:
+          AnalyticsService.paywallPurchaseFailed(plan: _selectedPlanName, error: 'failed');
+          _showError('Purchase failed. Please try again.');
+          break;
       }
-    } on PurchasesErrorCode {
-      AnalyticsService.paywallPurchaseCancelled(plan: _selectedPlanName);
     } catch (e) {
       AnalyticsService.paywallPurchaseFailed(plan: _selectedPlanName, error: '$e');
       _showError('Purchase failed: $e');
@@ -121,8 +143,7 @@ class _PaywallScreenState extends State<PaywallScreen>
     AnalyticsService.paywallRestoreTapped();
     setState(() => _loading = true);
     try {
-      final info = await Purchases.restorePurchases();
-      final isPro = info.entitlements.active.containsKey(ENTITLEMENT_ID);
+      final isPro = await StoreService.restore();
       if (!mounted) return;
       if (isPro) {
         AnalyticsService.paywallRestoreSucceeded();
@@ -142,6 +163,8 @@ class _PaywallScreenState extends State<PaywallScreen>
   }
 
   void _goSuccess() {
+    if (_succeeded) return;
+    _succeeded = true;
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(
@@ -318,7 +341,7 @@ class _PaywallScreenState extends State<PaywallScreen>
                   _PlanCard(
                     title: PaywallConfigService.version == 'v2' ? PaywallConfigService.v2LifetimeTitle : 'Lifetime Plan',
                     subtitle: _lifetimePackage != null
-                        ? '${_lifetimePackage!.storeProduct.priceString} for lifetime access'
+                        ? '${_lifetimePackage!.displayPrice} for lifetime access'
                         : (PaywallConfigService.version == 'v2' ? PaywallConfigService.v2LifetimeSubtitle : '\$14.99 for lifetime access'),
                     selected: selected == Plan.lifetime,
                     chipText: PaywallConfigService.version == 'v2' ? PaywallConfigService.v2LifetimeChipText : 'SAVE 90%',
@@ -329,9 +352,9 @@ class _PaywallScreenState extends State<PaywallScreen>
                   ),
                   const SizedBox(height: 12),
                   _PlanCard(
-                    title: PaywallConfigService.version == 'v2' ? PaywallConfigService.v2WeeklyTitle : '3-Day Trial',
+                    title: _trialOffered ? '3-Day Trial' : 'Weekly Plan',
                     subtitle: _subPackage != null
-                        ? 'then ${_subPackage!.storeProduct.priceString} per week'
+                        ? 'then ${_subPackage!.displayPrice} per week'
                         : (PaywallConfigService.version == 'v2' ? PaywallConfigService.v2WeeklySubtitleFallback : 'then \$4.99 per week'),
                     selected: selected == Plan.weekly,
                     onTap: () {
@@ -362,7 +385,7 @@ class _PaywallScreenState extends State<PaywallScreen>
                           Text(
                             selected == Plan.lifetime
                               ? (PaywallConfigService.version == 'v2' ? PaywallConfigService.v2LifetimeButtonText : 'Unlock Now')
-                              : (PaywallConfigService.version == 'v2' ? PaywallConfigService.v2WeeklyButtonText : 'Start 3-Day Trial'),
+                              : (_trialOffered ? 'Start 3-Day Trial' : 'Continue'),
                             style: const TextStyle(
                                 fontSize: 18, fontWeight: FontWeight.w600),
                           ),
@@ -372,7 +395,7 @@ class _PaywallScreenState extends State<PaywallScreen>
                       ),
                     ),
                   ),
-                  if (selected == Plan.weekly)
+                  if (selected == Plan.weekly && _trialOffered)
                     const Padding(
                       padding: EdgeInsets.only(top: 10),
                       child: Text(

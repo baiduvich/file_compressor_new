@@ -1,3 +1,4 @@
+import '../core/services/attribution_service.dart';
 import 'package:flutter/material.dart';
 import 'package:support_chat/support_chat.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
@@ -78,6 +79,8 @@ class _InitialScreenState extends State<_InitialScreen> {
   }
 
   Future<void> _checkPremiumStatus() async {
+    // Apple's tracking prompt comes first, before onboarding or any paywall.
+    await AttributionService.requestConsentAndStart();
     final isPro = await RevenueCatService.isPro();
     if (mounted) {
       setState(() {
