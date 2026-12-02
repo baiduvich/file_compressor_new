@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
 import '../../version_a/models/compression_options.dart';
@@ -40,6 +41,10 @@ class PdfCompressionService {
     try {
       // ── Step 1: upload file to backend (with retry on 503) ─────────────
       onStage?.call('Uploading…');
+      // Debug builds only: --dart-define=TEST_OFFLINE=true acts as no internet.
+      if (kDebugMode && const bool.fromEnvironment('TEST_OFFLINE')) {
+        throw const SocketException('test offline');
+      }
       late String responseBody;
       for (int attempt = 0; attempt <= _maxRetries; attempt++) {
         final uri = Uri.parse('$_baseUrl/compress');

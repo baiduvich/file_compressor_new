@@ -51,6 +51,13 @@ class _VersionAAppState extends State<VersionAApp> with WidgetsBindingObserver {
         darkTheme: AppTheme.darkTheme,
         themeMode: ThemeMode.dark,
         navigatorObservers: [PosthogObserver()],
+        // Text still grows with the user's setting, up to the size every
+        // screen was laid out for; beyond that, layouts broke into one
+        // letter per line on small phones.
+        builder: (context, child) => MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.35,
+          child: child!,
+        ),
         home: const _InitialScreen(),
         routes: {
           '/home': (context) => const SupportOverlay(child: HomeScreen()),
