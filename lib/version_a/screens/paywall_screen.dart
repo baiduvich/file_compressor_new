@@ -31,6 +31,9 @@ class _PaywallScreenState extends State<PaywallScreen>
 
   /// Only promise a free trial to people Apple will actually give one to.
   bool get _trialOffered => _subPackage?.trialEligible == true;
+  int get _trialDays => _subPackage?.trialDays ?? 3;
+  /// Opened from Open/Share on a result: close and success go back there.
+  bool get _fromGate => widget.source == 'feature_gate';
   bool _loading = true;
   late final DateTime _openTime;
 
@@ -165,6 +168,10 @@ class _PaywallScreenState extends State<PaywallScreen>
   void _goSuccess() {
     if (_succeeded) return;
     _succeeded = true;
+    if (_fromGate && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop(true);
+      return;
+    }
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(
@@ -251,10 +258,10 @@ class _PaywallScreenState extends State<PaywallScreen>
                   Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 340),
-                      child: const Column(
+                      child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _FeatureRow(
+                          const _FeatureRow(
                             icon: Icons.all_inclusive,
                             rich: TextSpan(
                               style:
@@ -271,8 +278,8 @@ class _PaywallScreenState extends State<PaywallScreen>
                               ],
                             ),
                           ),
-                          SizedBox(height: 12),
-                          _FeatureRow(
+                          const SizedBox(height: 12),
+                          const _FeatureRow(
                             icon: Icons.high_quality,
                             rich: TextSpan(
                               style:
@@ -289,8 +296,8 @@ class _PaywallScreenState extends State<PaywallScreen>
                               ],
                             ),
                           ),
-                          SizedBox(height: 12),
-                          _FeatureRow(
+                          const SizedBox(height: 12),
+                          const _FeatureRow(
                             icon: Icons.tune,
                             rich: TextSpan(
                               style:
@@ -306,8 +313,10 @@ class _PaywallScreenState extends State<PaywallScreen>
                               ],
                             ),
                           ),
-                          SizedBox(height: 12),
-                          _FeatureRow(
+                          // Only when a free trial is really offered.
+                          if (isWeekly && _trialOffered) ...[
+                          const SizedBox(height: 12),
+                          const _FeatureRow(
                             icon: Icons.verified_user,
                             rich: TextSpan(
                               style:
@@ -330,6 +339,7 @@ class _PaywallScreenState extends State<PaywallScreen>
                               ],
                             ),
                           ),
+                          ],
                         ],
                       ),
                     ),
@@ -337,14 +347,14 @@ class _PaywallScreenState extends State<PaywallScreen>
 
                   const SizedBox(height: 20),
 
-                  // Plans (v1 = hardcoded, v2 = from remote JSON, read at app start)
+                  // Plans (fixed in the binary)
                   _PlanCard(
                     title: PaywallConfigService.version == 'v2' ? PaywallConfigService.v2LifetimeTitle : 'Lifetime Plan',
                     subtitle: _lifetimePackage != null
                         ? '${_lifetimePackage!.displayPrice} for lifetime access'
                         : (PaywallConfigService.version == 'v2' ? PaywallConfigService.v2LifetimeSubtitle : '\$14.99 for lifetime access'),
                     selected: selected == Plan.lifetime,
-                    chipText: PaywallConfigService.version == 'v2' ? PaywallConfigService.v2LifetimeChipText : 'SAVE 90%',
+                    chipText: null,
                     onTap: () {
                       setState(() => selected = Plan.lifetime);
                       AnalyticsService.paywallPlanSelected(plan: 'lifetime');
@@ -352,10 +362,12 @@ class _PaywallScreenState extends State<PaywallScreen>
                   ),
                   const SizedBox(height: 12),
                   _PlanCard(
-                    title: _trialOffered ? '3-Day Trial' : 'Weekly Plan',
+                    title: _trialOffered ? '$_trialDays-Day Free Trial' : 'Weekly Plan',
                     subtitle: _subPackage != null
-                        ? 'then ${_subPackage!.displayPrice} per week'
-                        : (PaywallConfigService.version == 'v2' ? PaywallConfigService.v2WeeklySubtitleFallback : 'then \$4.99 per week'),
+                        ? (_trialOffered
+                            ? 'then ${_subPackage!.displayPrice} per week'
+                            : '${_subPackage!.displayPrice} per week')
+                        : 'Weekly subscription',
                     selected: selected == Plan.weekly,
                     onTap: () {
                       setState(() => selected = Plan.weekly);
@@ -385,7 +397,7 @@ class _PaywallScreenState extends State<PaywallScreen>
                           Text(
                             selected == Plan.lifetime
                               ? (PaywallConfigService.version == 'v2' ? PaywallConfigService.v2LifetimeButtonText : 'Unlock Now')
-                              : (_trialOffered ? 'Start 3-Day Trial' : 'Continue'),
+                              : (_trialOffered ? 'Start $_trialDays-Day Free Trial' : 'Continue'),
                             style: const TextStyle(
                                 fontSize: 18, fontWeight: FontWeight.w600),
                           ),
@@ -406,6 +418,19 @@ class _PaywallScreenState extends State<PaywallScreen>
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
                         ),
+                      ),
+                    ),
+                  if (selected == Plan.weekly && _subPackage != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Text(
+                        _trialOffered
+                            ? 'After the $_trialDays-day free trial, ${_subPackage!.displayPrice} per week. '
+                                'Renews automatically until cancelled. Cancel anytime in Settings › Apple ID › Subscriptions.'
+                            : '${_subPackage!.displayPrice} per week. Renews automatically until cancelled. '
+                                'Cancel anytime in Settings › Apple ID › Subscriptions.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white70, fontSize: 12),
                       ),
                     ),
                   const SizedBox(height: 16),
@@ -437,7 +462,7 @@ class _PaywallScreenState extends State<PaywallScreen>
                             TextButton(
                               onPressed: () {
                                 AnalyticsService.paywallTermsTapped(type: 'privacy');
-                                _openUrl('https://sites.google.com/view/odtconverterreader/home');
+                                _openUrl('https://alohalabs.ca/privacy.html');
                               },
                               child: const Text('Privacy Policy',
                                   style: TextStyle(
@@ -467,6 +492,10 @@ class _PaywallScreenState extends State<PaywallScreen>
                             selectedPlan: _selectedPlanName,
                             source: widget.source,
                           );
+                          if (_fromGate && Navigator.of(context).canPop()) {
+                            Navigator.of(context).pop(false);
+                            return;
+                          }
                           Navigator.of(context).pushAndRemoveUntil(
                             MaterialPageRoute(
                               settings: const RouteSettings(name: 'home'),

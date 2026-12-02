@@ -1,9 +1,9 @@
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
-import 'package:path_provider/path_provider.dart';
 import '../../version_a/models/compression_options.dart';
 import '../../version_a/models/file_info.dart';
+import '../utils/friendly_error.dart';
 
 class PdfCompressionService {
   static const String _baseUrl = 'https://pdfcompress.odtdoceditor.com';
@@ -23,16 +23,23 @@ class PdfCompressionService {
   Future<FileInfo> compressPdf(
     FileInfo fileInfo,
     String outputDirectory,
-    CompressionPreset preset,
-  ) async {
+    CompressionPreset preset, {
+    void Function(String stage)? onStage,
+  }) async {
     final int level = _levelForPreset(preset);
     final String fileName = path.basenameWithoutExtension(fileInfo.name);
-    final Directory tmpDir = await getTemporaryDirectory();
+    // Saved next to the other results, so Open, Share, History and the
+    // Files app all see it.
     final String localOutputPath =
-        '${tmpDir.path}/${fileName}_compressed_${DateTime.now().millisecondsSinceEpoch}.pdf';
+        '$outputDirectory/${fileName}_compressed_${DateTime.now().millisecondsSinceEpoch}.pdf';
+
+    if (!await File(fileInfo.path).exists()) {
+      return fileInfo.asFailed('This file could not be read. Please pick it again.');
+    }
 
     try {
       // ── Step 1: upload file to backend (with retry on 503) ─────────────
+      onStage?.call('Uploading…');
       late String responseBody;
       for (int attempt = 0; attempt <= _maxRetries; attempt++) {
         final uri = Uri.parse('$_baseUrl/compress');
@@ -62,6 +69,7 @@ class PdfCompressionService {
               'Server error ${streamedResponse.statusCode}: $body');
         }
 
+        onStage?.call('Compressing…');
         responseBody = await streamedResponse.stream.bytesToString();
         break;
       }
@@ -73,6 +81,7 @@ class PdfCompressionService {
       }
 
       // ── Step 3: download compressed file ─────────────────────────────────
+      onStage?.call('Downloading…');
       final downloadResponse = await http
           .get(Uri.parse(compressedUrl))
           .timeout(const Duration(minutes: 2));
@@ -88,21 +97,21 @@ class PdfCompressionService {
       final int compressedSize = await outFile.length();
 
       if (compressedSize >= fileInfo.sizeInBytes) {
-        await outFile.delete().catchError((_) => outFile);
-        return _passthrough(fileInfo);
+        await deleteQuietly(localOutputPath);
+        return fileInfo.asOptimized();
       }
 
       return FileInfo(
-        name: '${fileName}_compressed.pdf',
-        path: fileInfo.path,
+        name: path.basename(localOutputPath),
+        path: localOutputPath,
         sizeInBytes: fileInfo.sizeInBytes,
         compressedPath: localOutputPath,
         compressedSizeInBytes: compressedSize,
         dateAdded: DateTime.now(),
       );
     } catch (e) {
-      // Network unavailable, timeout, or server error — fall back silently
-      return _passthrough(fileInfo);
+      await deleteQuietly(localOutputPath);
+      return fileInfo.asFailed(friendlyError(e));
     }
   }
 
@@ -114,9 +123,4 @@ class PdfCompressionService {
     final match = exp.firstMatch(json);
     return match?.group(1);
   }
-
-  FileInfo _passthrough(FileInfo fileInfo) => fileInfo.copyWith(
-        compressedPath: fileInfo.path,
-        compressedSizeInBytes: fileInfo.sizeInBytes,
-      );
 }

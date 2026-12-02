@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 import '../../version_a/models/file_info.dart';
 import '../../version_a/models/compression_options.dart';
+import '../utils/friendly_error.dart';
 
 /// Compresses audio files using native iOS AVFoundation (AVAssetExportSession).
 /// Converts WAV, AIFF, FLAC, MP3 → M4A (AAC).
@@ -33,18 +34,13 @@ class AudioCompressionService {
     required String outputDirectory,
     required CompressionPreset preset,
   }) async {
-    final File file = File(fileInfo.path);
-    if (!await file.exists()) {
-      throw Exception('File not found: ${fileInfo.path}');
+    if (!await File(fileInfo.path).exists()) {
+      return fileInfo.asFailed('This file could not be read. Please pick it again.');
     }
 
-    // Already compressed formats won't benefit much — return original
+    // Already AAC: re-encoding would not make it meaningfully smaller.
     if (isAlreadyCompressedAudio(fileInfo.path)) {
-      return fileInfo.copyWith(
-        compressedPath: fileInfo.path,
-        compressedSizeInBytes: fileInfo.sizeInBytes,
-        formatNote: 'Already in AAC format',
-      );
+      return fileInfo.asOptimized();
     }
 
     final String baseName = path.basenameWithoutExtension(fileInfo.name);
@@ -77,22 +73,17 @@ class AudioCompressionService {
         },
       );
 
-      if (compressedPath == null) {
-        return fileInfo.copyWith(
-          compressedPath: fileInfo.path,
-          compressedSizeInBytes: fileInfo.sizeInBytes,
-        );
+      if (compressedPath == null || !await File(compressedPath).exists()) {
+        await deleteQuietly(outputPath);
+        return fileInfo.asFailed('This audio file could not be compressed.');
       }
-
       final File compressedFile = File(compressedPath);
-      if (!await compressedFile.exists()) {
-        return fileInfo.copyWith(
-          compressedPath: fileInfo.path,
-          compressedSizeInBytes: fileInfo.sizeInBytes,
-        );
-      }
 
       final int compressedSize = await compressedFile.length();
+      if (compressedSize >= fileInfo.sizeInBytes) {
+        await deleteQuietly(compressedPath);
+        return fileInfo.asOptimized();
+      }
 
       return FileInfo(
         name: path.basename(compressedPath),
@@ -104,11 +95,8 @@ class AudioCompressionService {
         formatNote: '$inputExt → M4A (AAC)',
       );
     } catch (e) {
-      // Gracefully fall back to original on any native error
-      return fileInfo.copyWith(
-        compressedPath: fileInfo.path,
-        compressedSizeInBytes: fileInfo.sizeInBytes,
-      );
+      await deleteQuietly(outputPath);
+      return fileInfo.asFailed(friendlyError(e));
     }
   }
 }

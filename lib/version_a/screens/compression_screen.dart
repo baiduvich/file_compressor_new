@@ -53,6 +53,8 @@ class _CompressionScreenState extends State<CompressionScreen>
   String _statusText = 'Preparing...';
   int _currentFileIndex = 0;
   bool _hasVideo = false;
+  bool _cancelRequested = false;
+  bool _failed = false;
 
   late final DateTime _compressionStartTime;
 
@@ -81,6 +83,14 @@ class _CompressionScreenState extends State<CompressionScreen>
   }
 
   Future<void> _startCompression() async {
+    // Read before any await: results must reach history even if the user
+    // leaves this screen while the last file is finishing.
+    final historyService = context.read<HistoryService>();
+    final mode = widget.bulkConversion
+        ? 'Converting'
+        : widget.bundleFiles
+            ? 'Bundling'
+            : 'Compressing';
     setState(() {
       _isCompressing = true;
       _statusText = _hasVideo
@@ -96,36 +106,44 @@ class _CompressionScreenState extends State<CompressionScreen>
         outputDirectory: outputDirectory,
         preset: widget.compressionPreset,
         bundleFiles: widget.bundleFiles,
+        isCancelled: () => _cancelRequested,
         onProgress: (currentIndex, total, fileProgress) {
           if (!mounted) return;
           setState(() {
-            _currentFileIndex = currentIndex + 1;
-            _progress = (currentIndex + fileProgress) / total;
-            final mode = widget.bulkConversion
-                ? 'Converting'
-                : widget.bundleFiles
-                    ? 'Bundling'
-                    : 'Compressing';
-            _statusText = '$mode file $_currentFileIndex of $total...';
+            _progress = ((currentIndex + fileProgress) / total).clamp(0.0, 1.0);
+          });
+        },
+        onStatus: (index, total, name, stage) {
+          if (!mounted) return;
+          setState(() {
+            _currentFileIndex = index + 1;
+            final count = widget.bundleFiles
+                ? '$mode ${widget.files.length} files'
+                : total > 1
+                    ? '$mode file $_currentFileIndex of $total'
+                    : mode;
+            final videoNote = _fileService.isHiddenVideo(name)
+                ? '\nVideos can take 1-2 minutes.'
+                : '';
+            _statusText = '$count\n$name\n$stage$videoNote';
           });
         },
       );
 
-      // Save to history
-      for (final compressedFile in compressed) {
-        final history = CompressionHistory(
+      // Only real results go to history; nothing is saved for a file that
+      // was already optimized or could not be compressed.
+      for (final f in compressed.where((f) => f.hasOutput)) {
+        await historyService.addToHistory(CompressionHistory(
           id: const Uuid().v4(),
-          files: [compressedFile],
+          files: [f],
           timestamp: DateTime.now(),
-          outputPath: compressedFile.compressedPath!,
-          totalOriginalSize: compressedFile.sizeInBytes,
-          totalCompressedSize: compressedFile.compressedSizeInBytes!,
-        );
-        if (!mounted) return;
-        await context.read<HistoryService>().addToHistory(history);
+          outputPath: f.compressedPath!,
+          totalOriginalSize: f.sizeInBytes,
+          totalCompressedSize: f.compressedSizeInBytes ?? f.sizeInBytes,
+        ));
       }
 
-      if (!mounted) return;
+      if (!mounted || _cancelRequested) return;
       setState(() {
         _compressedFiles = compressed;
         _progress = 1.0;
@@ -134,7 +152,6 @@ class _CompressionScreenState extends State<CompressionScreen>
         _statusText = 'Complete!';
       });
 
-      // Animate the counter to the average compression ratio
       final avgRatio = _computeAverageRatio(compressed);
       _counterAnimation = Tween<double>(begin: 0, end: avgRatio).animate(
         CurvedAnimation(parent: _counterController, curve: Curves.easeOut),
@@ -143,11 +160,20 @@ class _CompressionScreenState extends State<CompressionScreen>
         });
       _counterController.forward();
 
-      // Track compression completed
       final types = widget.files.map((f) => f.extension).toSet().toList();
       final originalMB = widget.files.fold(0, (sum, f) => sum + f.sizeInBytes) / (1024 * 1024);
-      final compressedMB = compressed.fold(0, (sum, f) => sum + (f.compressedSizeInBytes ?? f.sizeInBytes)) / (1024 * 1024);
+      final compressedMB = compressed.fold(
+              0, (sum, f) => sum + (f.hasOutput ? (f.compressedSizeInBytes ?? f.sizeInBytes) : f.sizeInBytes)) /
+          (1024 * 1024);
       final durationSec = DateTime.now().difference(_compressionStartTime).inSeconds;
+      final failedCount = compressed.where((f) => f.isFailed).length;
+      if (failedCount > 0) {
+        AnalyticsService.compressionFailed(
+          preset: widget.compressionPreset.name,
+          types: compressed.where((f) => f.isFailed).map((f) => f.extension).toSet().toList(),
+          error: compressed.firstWhere((f) => f.isFailed).message ?? 'failed',
+        );
+      }
       AnalyticsService.compressionCompleted(
         preset: widget.compressionPreset.name,
         fileCount: compressed.length,
@@ -159,35 +185,35 @@ class _CompressionScreenState extends State<CompressionScreen>
       );
       AnalyticsService.resultsViewed(fileCount: compressed.length, avgSavings: avgRatio);
 
-      // Fire review prompt asynchronously on 2nd+ compression — never blocks the UI
-      _maybeRequestReview();
+      if (compressed.any((f) => f.hasOutput)) _maybeRequestReview();
     } catch (e) {
       AnalyticsService.compressionFailed(
         preset: widget.compressionPreset.name,
         types: widget.files.map((f) => f.extension).toSet().toList(),
         error: '$e',
       );
-      if (!mounted) return;
+      if (!mounted || _cancelRequested) return;
       setState(() {
-        _statusText = 'Compression failed';
+        _statusText = 'Something went wrong. Your original files are unchanged.';
         _isCompressing = false;
+        _failed = true;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Compression failed: $e'),
-          backgroundColor: AppColors.error,
-        ),
-      );
     }
   }
 
-  Future<void> _cancelVideoCompression() async {
+  /// Stops after the current file. Files already finished stay in History.
+  Future<void> _cancelCompression() async {
     if (_isCancelling) return;
-    setState(() => _isCancelling = true);
+    setState(() {
+      _isCancelling = true;
+      _cancelRequested = true;
+    });
     AnalyticsService.compressionCancelled();
-    try {
-      await VideoCompress.cancelCompression();
-    } catch (_) {}
+    if (_hasVideo) {
+      try {
+        await VideoCompress.cancelCompression();
+      } catch (_) {}
+    }
     if (!mounted) return;
     Navigator.pop(context);
   }
@@ -206,16 +232,30 @@ class _CompressionScreenState extends State<CompressionScreen>
     } catch (_) {}
   }
 
+  /// Size after compression; a file with no output counts as unchanged.
+  int _afterSize(FileInfo f) =>
+      f.hasOutput ? (f.compressedSizeInBytes ?? f.sizeInBytes) : f.sizeInBytes;
+
+  /// Total saved divided by total size, over every file that was read.
   double _computeAverageRatio(List<FileInfo> files) {
-    if (files.isEmpty) return 0;
-    final ratios = files.map((f) => f.compressionRatio ?? 0).toList();
-    return ratios.reduce((a, b) => a + b) / ratios.length;
+    final counted = files.where((f) => !f.isFailed);
+    final before = counted.fold<int>(0, (s, f) => s + f.sizeInBytes);
+    if (before <= 0) return 0;
+    final after = counted.fold<int>(0, (s, f) => s + _afterSize(f));
+    return ((before - after) / before * 100).clamp(0, 100).toDouble();
   }
 
   int _totalSavedBytes(List<FileInfo> files) {
-    return files.fold(0, (sum, f) {
-      return sum + (f.sizeInBytes - (f.compressedSizeInBytes ?? f.sizeInBytes));
+    return files.where((f) => f.hasOutput).fold(0, (sum, f) {
+      final saved = f.sizeInBytes - (f.compressedSizeInBytes ?? f.sizeInBytes);
+      return sum + (saved > 0 ? saved : 0);
     });
+  }
+
+  String get _filesHint {
+    final isPad = MediaQuery.of(context).size.shortestSide >= 600;
+    return 'Saved in the Files app: ${isPad ? 'On My iPad' : 'On My iPhone'} '
+        '› File Compressor › Compressed. Tap Share to send it or choose Save to Files.';
   }
 
   String _contextualEquivalent(int savedBytes) {
@@ -237,13 +277,15 @@ class _CompressionScreenState extends State<CompressionScreen>
     if (!isPro) {
       AnalyticsService.featureGateHit(feature: 'share');
       if (!mounted) return;
-      await Navigator.push(
+      // Paywall comes back here. After a purchase the share goes ahead.
+      final bought = await Navigator.push<bool>(
           context,
           MaterialPageRoute(
             settings: const RouteSettings(name: 'paywall'),
             builder: (_) => const PaywallScreen(source: 'feature_gate'),
           ));
-      return;
+      if (bought != true || !await RevenueCatService.isPro()) return;
+      if (!mounted) return;
     }
     try {
       await _fileService.shareFile(file.compressedPath!);
@@ -262,13 +304,15 @@ class _CompressionScreenState extends State<CompressionScreen>
     if (!isPro) {
       AnalyticsService.featureGateHit(feature: 'open');
       if (!mounted) return;
-      await Navigator.push(
+      // Paywall comes back here. After a purchase the open goes ahead.
+      final bought = await Navigator.push<bool>(
           context,
           MaterialPageRoute(
             settings: const RouteSettings(name: 'paywall'),
             builder: (_) => const PaywallScreen(source: 'feature_gate'),
           ));
-      return;
+      if (bought != true || !await RevenueCatService.isPro()) return;
+      if (!mounted) return;
     }
     try {
       await _fileService.openFile(file.compressedPath!);
@@ -284,14 +328,16 @@ class _CompressionScreenState extends State<CompressionScreen>
 
   Future<void> _shareStats() async {
     try {
-      final savedBytes = _totalSavedBytes(_compressedFiles);
-      final avgRatio = _computeAverageRatio(_compressedFiles);
-      final fileCount = _compressedFiles.length;
+      final outputs = _compressedFiles.where((f) => f.hasOutput).toList();
+      if (outputs.isEmpty) return;
+      final savedBytes = _totalSavedBytes(outputs);
+      final avgRatio = _computeAverageRatio(outputs);
+      final fileCount = outputs.length;
 
       final text = fileCount == 1
-          ? 'I just compressed "${_compressedFiles.first.name}" from '
-              '${_fileService.formatFileSize(_compressedFiles.first.sizeInBytes)} to '
-              '${_fileService.formatFileSize(_compressedFiles.first.compressedSizeInBytes ?? 0)} '
+          ? 'I just compressed "${outputs.first.name}" from '
+              '${_fileService.formatFileSize(outputs.first.sizeInBytes)} to '
+              '${_fileService.formatFileSize(outputs.first.compressedSizeInBytes ?? 0)} '
               '— saved ${avgRatio.toStringAsFixed(0)}%! 🗜️'
           : 'I just compressed $fileCount files and saved '
               '${_fileService.formatFileSize(savedBytes)} '
@@ -421,11 +467,16 @@ class _CompressionScreenState extends State<CompressionScreen>
     final textColor = isDark ? AppColors.textPrimaryDark : AppColors.textPrimary;
     final secondaryColor = isDark ? AppColors.textSecondaryDark : AppColors.textSecondary;
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_isCompressing,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _isCompressing) _cancelCompression();
+      },
+      child: Scaffold(
       backgroundColor: backgroundColor,
       appBar: AppBar(
         title: Text(_isComplete ? 'Results' : 'Compressing'),
-        leading: _isComplete
+        leading: (_isComplete || _failed)
             ? IconButton(
                 icon: const Icon(Icons.close),
                 onPressed: () => Navigator.pop(context),
@@ -438,6 +489,7 @@ class _CompressionScreenState extends State<CompressionScreen>
             ? _buildResultsView(isDark, cardColor, textColor, secondaryColor)
             : _buildProgressView(isDark, textColor),
       ),
+    ),
     );
   }
 
@@ -456,11 +508,21 @@ class _CompressionScreenState extends State<CompressionScreen>
               statusText: _statusText,
             ),
           ),
-          if (_hasVideo && _isCompressing && !_isCancelling) ...[
+          if (_failed) ...[
+            const SizedBox(height: 32),
+            Center(
+              child: TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close',
+                    style: TextStyle(fontWeight: FontWeight.w600)),
+              ),
+            ),
+          ],
+          if (_isCompressing && !_isCancelling) ...[
             const SizedBox(height: 32),
             Center(
               child: TextButton.icon(
-                onPressed: _cancelVideoCompression,
+                onPressed: _cancelCompression,
                 icon: const Icon(Icons.cancel_outlined, color: AppColors.error),
                 label: const Text('Cancel',
                     style: TextStyle(color: AppColors.error, fontWeight: FontWeight.w600)),
@@ -497,6 +559,7 @@ class _CompressionScreenState extends State<CompressionScreen>
               }),
 
               // Where the file lives, so nobody has to hunt for it.
+              if (_compressedFiles.any((f) => f.hasOutput))
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Row(
@@ -506,8 +569,7 @@ class _CompressionScreenState extends State<CompressionScreen>
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Saved in the Files app: On My iPhone › File Compressor › Compressed. '
-                        'Tap Share to send it or choose Save to Files.',
+                        _filesHint,
                         style: TextStyle(fontSize: 13, color: secondaryColor),
                       ),
                     ),
@@ -525,7 +587,7 @@ class _CompressionScreenState extends State<CompressionScreen>
           child: Column(
             children: [
               // Share Stats button (always free)
-              if (_compressedFiles.isNotEmpty) ...[
+              if (_compressedFiles.any((f) => f.hasOutput)) ...[
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
@@ -556,6 +618,39 @@ class _CompressionScreenState extends State<CompressionScreen>
 
   Widget _buildHeroStats(double avgRatio, int savedBytes,
       Color textColor, Color secondaryColor) {
+    if (!_compressedFiles.any((f) => f.hasOutput)) {
+      final allFailed = _compressedFiles.every((f) => f.isFailed);
+      return Container(
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          color: AppColors.primary.withOpacity(0.08),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: AppColors.primary.withOpacity(0.25)),
+        ),
+        child: Column(
+          children: [
+            Icon(allFailed ? Icons.info_outline : Icons.check_circle_outline,
+                size: 48, color: AppColors.primary),
+            const SizedBox(height: 12),
+            Text(
+              allFailed ? 'Could not compress' : 'Already optimized',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  fontSize: 22, fontWeight: FontWeight.w800, color: textColor),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              allFailed
+                  ? 'Your original files are unchanged. See the details below.'
+                  : 'These files are already as small as they can get. '
+                      'Nothing to save, and your originals are unchanged.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, color: secondaryColor),
+            ),
+          ],
+        ),
+      ).animate().fadeIn(duration: 400.ms);
+    }
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
@@ -628,10 +723,9 @@ class _CompressionScreenState extends State<CompressionScreen>
   }
 
   Widget _buildSizeBars(int savedBytes) {
-    final totalOriginal =
-        _compressedFiles.fold(0, (sum, f) => sum + f.sizeInBytes);
-    final totalCompressed = _compressedFiles
-        .fold(0, (sum, f) => sum + (f.compressedSizeInBytes ?? f.sizeInBytes));
+    final counted = _compressedFiles.where((f) => !f.isFailed);
+    final totalOriginal = counted.fold(0, (sum, f) => sum + f.sizeInBytes);
+    final totalCompressed = counted.fold(0, (sum, f) => sum + _afterSize(f));
 
     if (totalOriginal == 0) return const SizedBox.shrink();
 
@@ -713,6 +807,9 @@ class _CompressionScreenState extends State<CompressionScreen>
 
   Widget _buildFileCard(FileInfo file, int index, bool isDark, Color cardColor,
       Color textColor, Color secondaryColor) {
+    if (!file.hasOutput) {
+      return _buildNoOutputCard(file, index, isDark, cardColor, textColor, secondaryColor);
+    }
     final savedBytes =
         file.sizeInBytes - (file.compressedSizeInBytes ?? file.sizeInBytes);
     final savingPercent = file.compressionRatio ?? 0;
@@ -928,5 +1025,60 @@ class _CompressionScreenState extends State<CompressionScreen>
         .animate()
         .fadeIn(delay: Duration(milliseconds: 200 + index * 100), duration: 350.ms)
         .slideX(begin: 0.15, end: 0, curve: Curves.easeOut);
+  }
+
+  /// A file with nothing to share: already optimized, or not compressible.
+  /// No Open or Share here, so no paywall for a result that saved nothing.
+  Widget _buildNoOutputCard(FileInfo file, int index, bool isDark,
+      Color cardColor, Color textColor, Color secondaryColor) {
+    final optimized = file.isOptimized;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: isDark ? AppColors.shadowDark : AppColors.shadowLight,
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(optimized ? Icons.check_circle_outline : Icons.info_outline,
+              color: optimized ? AppColors.success : secondaryColor, size: 24),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  file.name,
+                  style: TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600, color: textColor),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  optimized
+                      ? 'Already optimized, nothing to save. '
+                          '${_fileService.formatFileSize(file.sizeInBytes)}, unchanged.'
+                      : (file.message ??
+                          'This file could not be compressed. It is unchanged.'),
+                  style: TextStyle(fontSize: 13, color: secondaryColor),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    )
+        .animate()
+        .fadeIn(delay: Duration(milliseconds: 200 + index * 100), duration: 350.ms);
   }
 }

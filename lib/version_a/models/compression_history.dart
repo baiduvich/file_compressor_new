@@ -1,4 +1,5 @@
 import 'file_info.dart';
+import '../../core/utils/app_paths.dart';
 
 class CompressionHistory {
   final String id;
@@ -29,7 +30,7 @@ class CompressionHistory {
       'id': id,
       'files': files.map((f) => f.toJson()).toList(),
       'timestamp': timestamp.toIso8601String(),
-      'outputPath': outputPath,
+      'outputPath': AppPaths.toStored(outputPath),
       'totalOriginalSize': totalOriginalSize,
       'totalCompressedSize': totalCompressedSize,
     };
@@ -40,7 +41,7 @@ class CompressionHistory {
       id: json['id'],
       files: (json['files'] as List).map((f) => FileInfo.fromJson(f)).toList(),
       timestamp: DateTime.parse(json['timestamp']),
-      outputPath: json['outputPath'],
+      outputPath: AppPaths.resolve(json['outputPath']),
       totalOriginalSize: json['totalOriginalSize'],
       totalCompressedSize: json['totalCompressedSize'],
     );

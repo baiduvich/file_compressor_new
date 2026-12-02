@@ -52,7 +52,7 @@ class _CompressionOptionsDialogState extends State<CompressionOptionsDialog> {
             ),
             const SizedBox(height: 6),
             const Text(
-              'Images convert to WebP • Audio converts to AAC',
+              'Photos keep their format • Audio converts to M4A (AAC)',
               style: TextStyle(fontSize: 12, color: AppColors.textSecondaryDark),
             ),
             const SizedBox(height: 20),
@@ -99,7 +99,7 @@ class _CompressionOptionsDialogState extends State<CompressionOptionsDialog> {
                   SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      'All compression happens on-device. Your files never leave this phone.',
+                      'Photos, videos, audio and Office files are compressed on your device. PDFs are sent to our server to be compressed.',
                       style: TextStyle(fontSize: 12, color: AppColors.textSecondaryDark),
                     ),
                   ),

@@ -360,12 +360,12 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
               size: Responsive.fontSize(context, ratio: 0.06, min: 28, max: 44),
               color: AppColors.primary),
           const SizedBox(height: 10),
-          Text('Compress PDF, photos, videos,\naudio & Office files — all on-device.',
+          Text('Compress PDF, photos, videos,\naudio & Office files.',
               textAlign: TextAlign.center,
               style: TextStyle(
                   fontSize: Responsive.body(context), color: secondaryColor)),
           const SizedBox(height: 8),
-          Text('Images convert to WebP • Audio to AAC',
+          Text('Photos keep their format • Audio to M4A',
               style: TextStyle(
                   fontSize: Responsive.bodySmall(context),
                   color: AppColors.primary,

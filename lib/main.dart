@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'core/services/revenue_cat_service.dart';
 import 'core/services/attribution_service.dart';
+import 'core/utils/app_paths.dart';
 import 'core/services/paywall_config_service.dart';
 import 'core/services/analytics_service.dart';
 import 'version_a/main_a.dart';
@@ -11,6 +12,9 @@ import 'version_a/main_a.dart';
 void main() {
   runZonedGuarded<Future<void>>(() async {
     WidgetsFlutterBinding.ensureInitialized();
+
+    // Before history loads: rebuilds saved file paths for this install.
+    await AppPaths.init();
 
     // Initialize PostHog FIRST so we can capture early errors / lifecycle.
     await AnalyticsService.init();

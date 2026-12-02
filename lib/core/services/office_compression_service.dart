@@ -3,8 +3,10 @@ import 'dart:typed_data';
 import 'package:archive/archive_io.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:path/path.dart' as path;
+import 'package:path_provider/path_provider.dart';
 import '../../version_a/models/file_info.dart';
 import '../../version_a/models/compression_options.dart';
+import '../utils/friendly_error.dart';
 
 /// Compresses Microsoft Office files (DOCX, PPTX, XLSX) by opening their
 /// internal ZIP structure, finding embedded images, compressing them, and
@@ -27,20 +29,34 @@ class OfficeCompressionService {
     required String outputDirectory,
     required CompressionPreset preset,
   }) async {
+    try {
+      return await _compressOffice(fileInfo, outputDirectory, preset);
+    } catch (e) {
+      return fileInfo.asFailed(friendlyError(e));
+    }
+  }
+
+  Future<FileInfo> _compressOffice(
+    FileInfo fileInfo,
+    String outputDirectory,
+    CompressionPreset preset,
+  ) async {
     final File file = File(fileInfo.path);
-    if (!await file.exists()) throw Exception('File not found: ${fileInfo.path}');
+    if (!await file.exists()) {
+      return fileInfo.asFailed('This file could not be read. Please pick it again.');
+    }
 
     final Uint8List bytes = await file.readAsBytes();
     Archive archive;
     try {
       archive = ZipDecoder().decodeBytes(bytes);
     } catch (e) {
-      // Not a valid ZIP — return original
-      return fileInfo.copyWith(
-        compressedPath: fileInfo.path,
-        compressedSizeInBytes: fileInfo.sizeInBytes,
-      );
+      return fileInfo.asFailed(
+          'This file could not be opened. It may be damaged or password-protected.');
     }
+
+    // Scratch files go to the temp folder, never next to the user's results.
+    final String scratch = (await getTemporaryDirectory()).path;
 
     int imageQuality;
     switch (preset) {
@@ -75,24 +91,19 @@ class OfficeCompressionService {
         List<int> finalBytes = originalBytes;
 
         try {
-          final String tempIn = '$outputDirectory/tmp_office_in_$tempIndex.jpg';
-          final String tempOut = '$outputDirectory/tmp_office_out_$tempIndex.webp';
+          final String tempIn = '$scratch/fc_office_in_$tempIndex.jpg';
+          final String tempOut = '$scratch/fc_office_out_$tempIndex.jpg';
           tempIndex++;
 
           await File(tempIn).writeAsBytes(originalBytes);
 
-          // Convert to WebP for Office images — significant savings, widely supported
-          final CompressFormat format = entryLower.endsWith('.png')
-              ? CompressFormat.webp
-              : CompressFormat.jpeg;
-          final String outExt = format == CompressFormat.webp ? '.webp' : '.jpg';
-          final String tempOutFinal = tempOut.replaceAll('.webp', outExt);
-
+          // JPEG stays JPEG, so the bytes always match the entry's name and
+          // content type and Word, PowerPoint and Excel open the file.
           final XFile? compressed = await FlutterImageCompress.compressAndGetFile(
             tempIn,
-            tempOutFinal,
+            tempOut,
             quality: imageQuality,
-            format: format,
+            format: CompressFormat.jpeg,
           );
 
           if (compressed != null) {
@@ -101,9 +112,9 @@ class OfficeCompressionService {
               finalBytes = compressedBytes;
               imagesCompressed++;
             }
-            try { await File(compressed.path).delete(); } catch (_) {}
           }
-          try { await File(tempIn).delete(); } catch (_) {}
+          await deleteQuietly(tempOut);
+          await deleteQuietly(tempIn);
         } catch (_) {
           // Keep original bytes if compression fails
         }
@@ -118,15 +129,11 @@ class OfficeCompressionService {
     final List<int>? newZipBytes = ZipEncoder().encode(outputArchive, level: zipLevel);
 
     if (newZipBytes == null) {
-      throw Exception('Failed to re-encode office file');
+      return fileInfo.asFailed('This file could not be compressed.');
     }
 
-    // Only return the compressed version if it's actually smaller
     if (newZipBytes.length >= fileInfo.sizeInBytes) {
-      return fileInfo.copyWith(
-        compressedPath: fileInfo.path,
-        compressedSizeInBytes: fileInfo.sizeInBytes,
-      );
+      return fileInfo.asOptimized();
     }
 
     final String fileName = path.basenameWithoutExtension(fileInfo.name);
@@ -156,11 +163,8 @@ class OfficeCompressionService {
         entryPath.startsWith('media/');
     if (!inMediaFolder) return false;
 
-    return entryPath.endsWith('.jpg') ||
-        entryPath.endsWith('.jpeg') ||
-        entryPath.endsWith('.png') ||
-        entryPath.endsWith('.bmp') ||
-        entryPath.endsWith('.tiff') ||
-        entryPath.endsWith('.tif');
+    // Only JPEG photos are re-encoded. PNG, BMP and TIFF stay untouched:
+    // changing their format inside the file is what damaged documents before.
+    return entryPath.endsWith('.jpg') || entryPath.endsWith('.jpeg');
   }
 }

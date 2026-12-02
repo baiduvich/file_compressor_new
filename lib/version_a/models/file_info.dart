@@ -1,3 +1,5 @@
+import '../../core/utils/app_paths.dart';
+
 class FileInfo {
   final String name;
   final String path;
@@ -7,6 +9,10 @@ class FileInfo {
   final DateTime dateAdded;
   // Human-readable note about format conversion, e.g. "PNG → WebP", "WAV → M4A (AAC)"
   final String? formatNote;
+  /// null = compressed file produced; 'optimized' = nothing could be saved,
+  /// no output; 'failed' = could not be processed, see [message].
+  final String? outcome;
+  final String? message;
 
   FileInfo({
     required this.name,
@@ -16,7 +22,34 @@ class FileInfo {
     this.compressedSizeInBytes,
     required this.dateAdded,
     this.formatNote,
+    this.outcome,
+    this.message,
   });
+
+  bool get isOptimized => outcome == 'optimized';
+  bool get isFailed => outcome == 'failed';
+  bool get hasOutput =>
+      outcome == null && compressedPath != null && compressedPath != path;
+
+  /// The original file, nothing written: the app says "Already optimized".
+  FileInfo asOptimized([String? note]) => FileInfo(
+        name: name,
+        path: path,
+        sizeInBytes: sizeInBytes,
+        dateAdded: dateAdded,
+        outcome: 'optimized',
+        message: note,
+      );
+
+  /// The original file could not be processed; [why] is shown to the user.
+  FileInfo asFailed(String why) => FileInfo(
+        name: name,
+        path: path,
+        sizeInBytes: sizeInBytes,
+        dateAdded: dateAdded,
+        outcome: 'failed',
+        message: why,
+      );
 
   double get sizeInMB => sizeInBytes / (1024 * 1024);
   double? get compressedSizeInMB =>
@@ -54,15 +87,18 @@ class FileInfo {
       compressedSizeInBytes: compressedSizeInBytes ?? this.compressedSizeInBytes,
       dateAdded: dateAdded ?? this.dateAdded,
       formatNote: formatNote ?? this.formatNote,
+      outcome: outcome,
+      message: message,
     );
   }
 
   Map<String, dynamic> toJson() {
     return {
       'name': name,
-      'path': path,
+      'path': AppPaths.toStored(path),
       'sizeInBytes': sizeInBytes,
-      'compressedPath': compressedPath,
+      'compressedPath':
+          compressedPath == null ? null : AppPaths.toStored(compressedPath!),
       'compressedSizeInBytes': compressedSizeInBytes,
       'dateAdded': dateAdded.toIso8601String(),
       'formatNote': formatNote,
@@ -72,9 +108,11 @@ class FileInfo {
   factory FileInfo.fromJson(Map<String, dynamic> json) {
     return FileInfo(
       name: json['name'],
-      path: json['path'],
+      path: AppPaths.resolve(json['path']),
       sizeInBytes: json['sizeInBytes'],
-      compressedPath: json['compressedPath'],
+      compressedPath: json['compressedPath'] == null
+          ? null
+          : AppPaths.resolve(json['compressedPath']),
       compressedSizeInBytes: json['compressedSizeInBytes'],
       dateAdded: DateTime.parse(json['dateAdded']),
       formatNote: json['formatNote'],

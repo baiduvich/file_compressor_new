@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
@@ -199,7 +200,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                dateFormat.format(item.timestamp),
+                                File(item.outputPath).existsSync()
+                                    ? dateFormat.format(item.timestamp)
+                                    : 'No longer on this device',
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: AppColors.textSecondaryDark,
@@ -211,6 +214,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         IconButton(
                           icon: const Icon(Icons.share, color: AppColors.primary),
                           onPressed: () async {
+                            if (!File(item.outputPath).existsSync()) {
+                              await _offerRemoveMissing(context, historyService, item.id);
+                              return;
+                            }
                             try {
                               await _fileService.shareFile(item.outputPath);
                               AnalyticsService.fileShared(source: 'history');
@@ -238,7 +245,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                   style: TextStyle(color: AppColors.textPrimaryDark),
                                 ),
                                 content: const Text(
-                                  'Are you sure you want to delete this item from history?',
+                                  'Delete this compressed file from History and from your device? Your original file is not affected.',
                                   style: TextStyle(color: AppColors.textSecondaryDark),
                                 ),
                                 actions: [
@@ -261,12 +268,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
                             );
 
                             if (confirm == true) {
-                              await historyService.removeFromHistory(item.id);
+                              await historyService.removeFromHistory(item.id, deleteFile: true);
                               AnalyticsService.historyItemDeleted();
                               if (!context.mounted) return;
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
-                                  content: Text('Item deleted'),
+                                  content: Text('File deleted'),
                                   backgroundColor: AppColors.success,
                                 ),
                               );
@@ -371,5 +378,34 @@ class _HistoryScreenState extends State<HistoryScreen> {
         },
       ),
     );
+  }
+
+  Future<void> _offerRemoveMissing(
+      BuildContext context, HistoryService historyService, String id) async {
+    final remove = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.cardBackgroundDark,
+        title: const Text('File not found',
+            style: TextStyle(color: AppColors.textPrimaryDark)),
+        content: const Text(
+          'This file is no longer on the device. It may have been moved or deleted in the Files app.',
+          style: TextStyle(color: AppColors.textSecondaryDark),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep',
+                style: TextStyle(color: AppColors.textSecondaryDark)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove from History',
+                style: TextStyle(color: AppColors.primary)),
+          ),
+        ],
+      ),
+    );
+    if (remove == true) await historyService.removeFromHistory(id);
   }
 }

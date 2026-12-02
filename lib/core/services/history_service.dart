@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'dart:convert';
+import '../utils/app_paths.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../version_a/models/compression_history.dart';
@@ -47,7 +49,19 @@ class HistoryService extends ChangeNotifier {
   }
   
   // Remove item from history
-  Future<void> removeFromHistory(String id) async {
+  /// Removes the entry. With [deleteFile], the compressed file goes too
+  /// (only files inside the app's Compressed folder, never an original).
+  Future<void> removeFromHistory(String id, {bool deleteFile = false}) async {
+    if (deleteFile) {
+      for (final item in _history.where((i) => i.id == id)) {
+        if (AppPaths.isInCompressed(item.outputPath)) {
+          try {
+            final f = File(item.outputPath);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
+        }
+      }
+    }
     _history.removeWhere((item) => item.id == id);
     await saveHistory();
     notifyListeners();
