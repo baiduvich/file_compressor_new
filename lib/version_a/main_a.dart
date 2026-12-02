@@ -10,6 +10,8 @@ import '../../core/services/history_service.dart';
 import '../../core/services/analytics_service.dart';
 import 'screens/home_screen.dart';
 import 'screens/onboarding_screen.dart';
+import 'screens/paywall_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class VersionAApp extends StatefulWidget {
   const VersionAApp({super.key});
@@ -78,6 +80,7 @@ class _InitialScreen extends StatefulWidget {
 class _InitialScreenState extends State<_InitialScreen> {
   bool _isLoading = true;
   bool _isPro = false;
+  bool _onboardingSeen = false;
 
   @override
   void initState() {
@@ -89,9 +92,12 @@ class _InitialScreenState extends State<_InitialScreen> {
     // Apple's tracking prompt comes first, before onboarding or any paywall.
     await AttributionService.requestConsentAndStart();
     final isPro = await RevenueCatService.isPro();
+    final prefs = await SharedPreferences.getInstance();
+    final seen = prefs.getBool('onboarding_seen') ?? false;
     if (mounted) {
       setState(() {
         _isPro = isPro;
+        _onboardingSeen = seen;
         _isLoading = false;
       });
       AnalyticsService.appOpened(isPro: isPro);
@@ -117,8 +123,10 @@ class _InitialScreenState extends State<_InitialScreen> {
       );
     }
 
-    return _isPro
-        ? const SupportOverlay(child: HomeScreen())
+    if (_isPro) return const SupportOverlay(child: HomeScreen());
+    // Free users see the intro once; afterwards the paywall (closeable) only.
+    return _onboardingSeen
+        ? const PaywallScreen(source: 'launch')
         : const OnboardingScreen();
   }
 }

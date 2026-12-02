@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 import '../../core/constants/app_colors.dart';
@@ -74,6 +75,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     } else {
       final durationSec = DateTime.now().difference(_onboardingStartTime).inSeconds;
       AnalyticsService.onboardingCompleted(durationSec: durationSec);
+      // Intro screens are shown once; later launches open the paywall directly.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('onboarding_seen', true);
+      if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           settings: const RouteSettings(name: 'paywall'),
