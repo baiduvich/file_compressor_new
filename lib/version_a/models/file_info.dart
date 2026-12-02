@@ -28,8 +28,9 @@ class FileInfo {
 
   bool get isOptimized => outcome == 'optimized';
   bool get isFailed => outcome == 'failed';
-  bool get hasOutput =>
-      outcome == null && compressedPath != null && compressedPath != path;
+  /// A compressed file was written. (Results store the new file in both
+  /// [path] and [compressedPath], so the two being equal is normal.)
+  bool get hasOutput => outcome == null && compressedPath != null;
 
   /// The original file, nothing written: the app says "Already optimized".
   FileInfo asOptimized([String? note]) => FileInfo(

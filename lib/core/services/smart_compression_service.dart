@@ -69,11 +69,14 @@ class SmartCompressionService {
         } catch (_) {
           result = null;
         }
-        if (result == null) {
+        // Some encoders (HEIC on devices without one) report success
+        // without writing anything: then try the next format.
+        final out = File(targetPath);
+        if (result == null || !await out.exists() || await out.length() == 0) {
           await deleteQuietly(targetPath);
           continue;
         }
-        final size = await File(targetPath).length();
+        final size = await out.length();
         if (size >= fileInfo.sizeInBytes) {
           await deleteQuietly(targetPath);
           return fileInfo.asOptimized();
